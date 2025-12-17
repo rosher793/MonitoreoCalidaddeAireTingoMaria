@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard Ambiental - Tingo María</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100%; }
+        
+        /* Estilos del Popup */
+        .popup-header {
+            color: white; padding: 8px; border-radius: 4px 4px 0 0;
+            text-align: center; font-weight: bold; font-size: 14px;
+        }
+        .bg-red { background-color: #dc3545; }
+        .bg-green { background-color: #28a745; }
+
+        .popup-body { padding: 10px; font-size: 13px; text-align: center; }
+        .val-box { font-size: 16px; font-weight: bold; margin: 5px 0; }
+        .status-text { font-weight: bold; text-transform: uppercase; font-size: 11px; }
+        
+        /* Leyenda */
+        .legend {
+            background: white; padding: 10px; border-radius: 5px;
+            box-shadow: 0 0 15px rgba(0,0,0,0.2); line-height: 1.5em; font-size: 12px;
+        }
+        .legend i { width: 12px; height: 12px; float: left; margin-right: 8px; border-radius: 50%; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.0/proj4.js"></script>
+
+    <script>
+        // --- 1. CONFIGURACIÓN UTM (Zona 18S) ---
+        proj4.defs("EPSG:32718","+proj=utm +zone=18 +south +datum=WGS84 +units=m +no_defs");
+        
+        function utmToLatLon(este, norte) {
+            const p = proj4("EPSG:32718", "EPSG:4326", [este, norte]);
+            return [p[1], p[0]]; // Retorna [Lat, Lon]
+        }
+
+        const LIMITE_OMS = 0.5;
+
+        // --- 2. DATOS (Clasificados SOLO por Interior vs Exterior) ---
+        
+        // DATA INTERIOR (Solo los datos "Interior" de la primera tabla)
+        // Coordenadas: Tabla superior (Imagen 2)
+        const dataInterior = [
+            { id: "Muestreo 1 (Int)", e: 390086, n: 8971037, vals: [0.004, 0.068] },
+            { id: "Muestreo 2 (Int)", e: 390080, n: 8971081, vals: [0.173, 0.072] },
+            { id: "Muestreo 3 (Int)", e: 390089, n: 8971093, vals: [0.0349, 0.0458] },
+            { id: "Muestreo 4 (Int)", e: 390664, n: 8972988, vals: [-0.8936, 0.0651] }
+        ];
+
+        // DATA EXTERIOR (Fusionando datos "Exterior" de tabla 1 y tabla 2)
+        const dataExterior = [
+            // Del Grupo 1 (Tabla superior) - Coordenadas Tabla Sup
+            { id: "Muestreo 1 (Ext - A)", e: 390086, n: 8971037, vals: [0.066, 0.083] },
+            { id: "Muestreo 2 (Ext - A)", e: 390080, n: 8971081, vals: [0.028, 0.173] },
+            { id: "Muestreo 3 (Ext - A)", e: 390089, n: 8971093, vals: [0.0518, 0.1071] },
+            { id: "Muestreo 4 (Ext - A)", e: 390664, n: 8972988, vals: [0.0366, 0.0866] },
+            
+            // Del Grupo 2 (Tabla inferior) - Coordenadas Tabla Inf (Distintas)
+            { id: "Muestreo 1 (Ext - B)", e: 390050, n: 8971016, vals: [0.64] },
+            { id: "Muestreo 2 (Ext - B)", e: 389848, n: 8969835, vals: [0.7812] },
+            { id: "Muestreo 3 (Ext - B)", e: 390896, n: 8969454, vals: [0.8497] },
+            { id: "Muestreo 4 (Ext - B)", e: 390048, n: 8969940, vals: [0.1397] }
+        ];
+
+        // --- 3. INICIALIZAR MAPA ---
+        var map = L.map('map', {
+            center: [-9.29, -76.00], // Se ajustará solo
+            zoom: 13
+        });
+
+        var osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: 'OSM' }).addTo(map);
+        var satelite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Esri' });
+
+        // Grupos de capas para el control
+        var layerInterior = L.layerGroup(); // Capa apagada por defecto si quieres, o encendida
+        var layerExterior = L.layerGroup().addTo(map); // Encendida por defecto
+
+        // --- 4. FUNCIÓN PARA CREAR MARCADORES ---
+        function crearMarcadores(dataset, targetLayer, esInterior) {
+            dataset.forEach(d => {
+                // Calcular máximo valor para ver si es Rojo o Verde
+                let maxVal = Math.max(...d.vals);
+                let excede = maxVal > LIMITE_OMS;
+                
+                let color = excede ? "#dc3545" : "#28a745"; // Rojo o Verde
+                let status = excede ? "EXCEDE LÍMITE" : "NORMAL";
+
+                // Preparar texto de valores (si hay más de uno)
+                let valoresTexto = d.vals.map(v => v.toFixed(4) + " mg/cm²").join("<br>");
+
+                // Estilo del icono
+                let markerOptions = {
+                    radius: esInterior ? 8 : 10, // Exterior un poco más grande
+                    fillColor: color,
+                    color: "white",
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 0.9
+                };
+
+                // Si es interior, usamos otra forma visual (borde punteado o color distinto de borde) para diferenciar si se activan ambas
+                if (esInterior) {
+                    markerOptions.color = "#333"; // Borde oscuro para interior
+                    markerOptions.dashArray = "3, 3"; 
+                }
+
+                let coords = utmToLatLon(d.e, d.n);
+
+                let popupContent = `
+                    <div class="popup-header ${excede ? 'bg-red' : 'bg-green'}">
+                        ${d.id}
+                    </div>
+                    <div class="popup-body">
+                        <div>Concentración:</div>
+                        <div class="val-box" style="color:${color}">${valoresTexto}</div>
+                        <hr style="margin:5px 0; border:0; border-top:1px solid #eee;">
+                        <div class="status-text" style="color:${color}">${status}</div>
+                    </div>
+                `;
+
+                L.circleMarker(coords, markerOptions)
+                 .bindPopup(popupContent)
+                 .addTo(targetLayer);
+            });
+        }
+
+        // Generar las capas
+        crearMarcadores(dataInterior, layerInterior, true);
+        crearMarcadores(dataExterior, layerExterior, false);
+
+        // --- 5. CONTROLES ---
+        var baseMaps = {
+            "Mapa Estándar": osm,
+            "Satelital": satelite
+        };
+
+        var overlayMaps = {
+            "🏠 Muestreo Interior": layerInterior,
+            "🌳 Muestreo Exterior": layerExterior
+        };
+
+        L.control.layers(baseMaps, overlayMaps, { collapsed: false }).addTo(map);
+
+        // Ajustar zoom para ver todos los puntos exteriores (que cubren más área)
+        // Creamos un grupo temporal solo para calcular los límites
+        var allPoints = L.featureGroup([layerInterior, layerExterior]);
+        // map.fitBounds(allPoints.getBounds()); // A veces falla si los grupos están vacíos al inicio, usaremos timeout
+        setTimeout(() => {
+            try {
+               // Recolectamos coordenadas de Exterior que es el dataset más disperso
+               var bounds = L.latLngBounds();
+               dataExterior.forEach(d => bounds.extend(utmToLatLon(d.e, d.n)));
+               map.fitBounds(bounds.pad(0.2)); 
+            } catch(e) {}
+        }, 500);
+
+        // Leyenda
+        var legend = L.control({position: 'bottomleft'});
+        legend.onAdd = function (map) {
+            var div = L.DomUtil.create('div', 'legend');
+            div.innerHTML = `
+                <div style="font-weight:bold; margin-bottom:5px;">Leyenda</div>
+                <div><i style="background:#28a745;"></i> Normal (< 0.5)</div>
+                <div><i style="background:#dc3545;"></i> Excede (> 0.5)</div>
+            `;
+            return div;
+        };
+        legend.addTo(map);
+
+    </script>
+</body>
+</html>
